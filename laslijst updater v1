@@ -1,0 +1,231 @@
+import openpyxl
+from openpyxl import load_workbook
+from openpyxl.styles import Font, PatternFill, Border, Side, Alignment
+from openpyxl.utils import get_column_letter
+from collections import OrderedDict
+import os
+
+COLOUR_FILL = {
+    'Rood':      'FFFF0000',
+    'Groen':     'FF92D050',
+    'Blauw':     'FF0070C0',
+    'Geel':      'FFFFFF00',
+    'Wit':       'FFFFFFFF',
+    'Grijs':     'FF808080',
+    'Bruin':     'FF843C0C',
+    'Violet':    'FF7030A0',
+    'Turquoise': 'FF66FFCC',
+    'Zwart':     'FF000000',
+    'Oranje':    'FFFF6600',
+    'Roze':      'FFFF66CC',
+}
+
+TYPE_FILL    = 'FFFABF8F'
+YELLOW_FILL  = 'FFFFFF00'
+GREEN_HEADER = 'FF00B050'
+LIGHT_GREEN  = 'FFC6E0B4'
+
+def solid(rgb):
+    return PatternFill(fill_type='solid', fgColor=rgb)
+
+def thin_border():
+    s = Side(style='thin', color='FFD3D3D3')
+    return Border(left=s, right=s, top=s, bottom=s)
+
+def transform(input_path, output_path, progress_cb=None):
+    def prog(msg):
+        if progress_cb:
+            progress_cb(msg)
+
+    prog("Bronbestand laden...")
+    src = load_workbook(input_path)
+    ws_src = src.active
+
+    # Zoek header rij (bevat 'Position')
+    header_row = None
+    for row in ws_src.iter_rows():
+        for cell in row:
+            if cell.value == 'Position':
+                header_row = cell.row
+                break
+        if header_row:
+            break
+
+    if not header_row:
+        raise ValueError("Kan header rij niet vinden in het bronbestand (zoekt naar 'Position')")
+
+    prog("Data verwerken...")
+
+    data_rows = []
+    for row in ws_src.iter_rows(min_row=header_row + 1, values_only=True):
+        if not any(row):
+            continue
+        r = list(row)
+        # Kolom indices (0-based):
+        # B=1: Location (Start), H=7: Cable name From, J=9: Tube no, K=10: Tube colour
+        # L=11: Fibre no, M=12: Fibre colour, N=13: Type
+        # O=14: Fibre colour To, P=15: Fibre no To, S=18: Cable name To, Z=25: Location alias
+        if len(r) < 26:
+            r += [None] * (26 - len(r))
+
+        cable_from = r[7]
+        if not cable_from:
+            continue
+
+        data_rows.append({
+            'loc_start':    r[1],
+            'cable_from':   r[7],
+            'tube_no':      r[9],
+            'tube_col':     r[10],
+            'fibre_no':     r[11],
+            'fibre_col':    r[12],
+            'type':         r[13],
+            'fibre_col_to': r[14],
+            'fibre_no_to':  r[15],
+            'cable_to':     r[18],
+            'loc_alias':    r[25],
+        })
+
+    # Groepeer per (tube_no, tube_col)
+    groups = OrderedDict()
+    for d in data_rows:
+        key = (d['tube_no'], d['tube_col'])
+        if key not in groups:
+            groups[key] = []
+        groups[key].append(d)
+
+    prog("Output aanmaken...")
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = 'SHEATH SPLICE'
+
+    # ── Rij 1: hoofd-header ──
+    r1 = ['Location (Start)', 'apparatuur zijde', None, None, None, None,
+          'apparatuur zijde', 'Klantzijde', None, None, None]
+    for ci, val in enumerate(r1, 1):
+        c = ws.cell(1, ci, val)
+        c.font = Font(name='Calibri', bold=True, size=11)
+        c.alignment = Alignment(horizontal='center', vertical='center')
+        if ci == 1:
+            c.fill = solid(GREEN_HEADER)
+        elif 2 <= ci <= 6:
+            c.fill = solid(LIGHT_GREEN)
+        elif ci == 7:
+            c.fill = solid(YELLOW_FILL)
+
+    # ── Rij 2: kolom-headers ──
+    r2 = ['Location', 'Cable name', 'Tube no', 'Tube colour', 'Fibre no',
+          'Fibre colour', 'Type', 'Fibre colour', 'Fibre no', 'Cable name', 'Location alias']
+    for ci, val in enumerate(r2, 1):
+        c = ws.cell(2, ci, val)
+        c.font = Font(name='Calibri', bold=True, size=10)
+        c.border = thin_border()
+        c.alignment = Alignment(horizontal='center', vertical='center')
+
+    ws.row_dimensions[1].height = 18
+    ws.row_dimensions[2].height = 18
+
+    # Rij 3: lege spacer
+    ws.append([None] * 11)
+
+    current_row = 4
+    total_groups = len(groups)
+
+    for gi, (key, rows) in enumerate(groups.items()):
+        for d in rows:
+            vals = [d['loc_start'], d['cable_from'], d['tube_no'], d['tube_col'],
+                    d['fibre_no'], d['fibre_col'], d['type'],
+                    d['fibre_col_to'], d['fibre_no_to'], d['cable_to'], d['loc_alias']]
+
+            for ci, val in enumerate(vals, 1):
+                cell = ws.cell(current_row, ci, val)
+                cell.font = Font(name='Calibri', size=10)
+                cell.border = thin_border()
+                cell.alignment = Alignment(vertical='center')
+
+                # Kleurcodering
+                if ci == 4 and val in COLOUR_FILL:    # Tube colour from
+                    cell.fill = solid(COLOUR_FILL[val])
+                    cell.font = Font(name='Calibri', size=10,
+                                     color='FFFFFFFF' if val in ('Zwart', 'Bruin', 'Violet', 'Blauw') else 'FF000000')
+                elif ci == 6 and val in COLOUR_FILL:  # Fibre colour from
+                    cell.fill = solid(COLOUR_FILL[val])
+                    cell.font = Font(name='Calibri', size=10,
+                                     color='FFFFFFFF' if val in ('Zwart', 'Bruin', 'Violet', 'Blauw') else 'FF000000')
+                elif ci == 7:                          # Type
+                    cell.fill = solid(TYPE_FILL)
+                elif ci == 8 and val in COLOUR_FILL:  # Fibre colour to
+                    cell.fill = solid(COLOUR_FILL[val])
+                    cell.font = Font(name='Calibri', size=10,
+                                     color='FFFFFFFF' if val in ('Zwart', 'Bruin', 'Violet', 'Blauw') else 'FF000000')
+
+            ws.row_dimensions[current_row].height = 15
+            current_row += 1
+
+        # Gele separator rij na groep
+        for ci in range(1, 12):
+            c = ws.cell(current_row, ci)
+            c.fill = solid(YELLOW_FILL)
+            c.border = thin_border()
+        ws.row_dimensions[current_row].height = 8
+        current_row += 1
+
+        if gi % 2 == 0:
+            prog(f"Groepen verwerkt: {gi+1}/{total_groups}...")
+
+    # Kolombreedtes
+    for i, w in enumerate([18, 24, 8, 13, 8, 13, 10, 13, 8, 24, 38], 1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+
+    # Freeze panes
+    ws.freeze_panes = 'A3'
+
+    prog(f"Opslaan naar {os.path.basename(output_path)}...")
+    wb.save(output_path)
+    prog("✓ Klaar!")
+    return current_row - 1
+
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Python instellen
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Packages installeren
+        run: pip install openpyxl pyinstaller
+
+      - name: EXE bouwen
+        run: |
+          pyinstaller --onefile --windowed `
+            --name "SpliceConverter" `
+            --add-data "transform_core.py;." `
+            --icon NONE `
+            app.py
+
+      - name: EXE uploaden als artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpliceConverter-Windows
+          path: dist/SpliceConverter.exe
+          retention-days: 30
+
+__pycache__/
+*.pyc
+dist/
+build/
+*.spec
